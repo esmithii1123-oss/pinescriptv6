@@ -1,0 +1,196 @@
+//@version=6
+// Range Breakout — wick-to-wick range from prior closed bars, close-only breakouts,
+// optional higher-timeframe calculation, and confirmed-bar signals that do not repaint.
+indicator("Range Breakout", overlay = true)
+
+// -----------------------------------------------------------------------------
+// Inputs
+// -----------------------------------------------------------------------------
+int    lookbackBarsInput          = input.int(20, "LookbackBars", minval = 1, tooltip = "Number of prior closed bars used to build the wick-to-wick range. The current bar is never included.")
+bool   useChartTimeframeInput     = input.bool(true, "UseChartTimeframe", tooltip = "When enabled, the range and signals use the chart timeframe. When disabled, they use CustomTimeframe.")
+string customTimeframeInput       = input.timeframe("60", "CustomTimeframe", tooltip = "Signal timeframe when UseChartTimeframe is off. Must be equal to or higher than the chart timeframe. \"60\" is one hour.")
+float  breakoutMultiplierInput    = input.float(0.5, "BreakoutMultiplier", minval = 0.0, step = 0.1, tooltip = "BreakoutDistance = RangeSize * BreakoutMultiplier. The close must finish strictly beyond the range by this distance.")
+float  minRangeInput              = input.float(0.0, "MinRange", minval = 0.0, step = 0.1, tooltip = "Signals are allowed only when RangeSize >= MinRange. 0 disables this filter.")
+int    cooldownBarsInput          = input.int(5, "CooldownBars", minval = 0, tooltip = "After a valid breakout, suppress further signals for this many bars of the signal timeframe. 0 disables cooldown.")
+
+bool   showRangeLinesInput        = input.bool(true, "Show range lines", group = "Display")
+bool   showTriggerLinesInput      = input.bool(true, "Show trigger lines", group = "Display")
+bool   showBreakoutMarkersInput   = input.bool(true, "Show breakout markers", group = "Display")
+color  rangeHighColorInput        = input.color(color.teal, "Range high color", group = "Display")
+color  rangeLowColorInput         = input.color(color.maroon, "Range low color", group = "Display")
+color  upperTriggerColorInput     = input.color(color.lime, "Upper trigger color", group = "Display")
+color  lowerTriggerColorInput     = input.color(color.red, "Lower trigger color", group = "Display")
+color  bullBreakoutColorInput     = input.color(color.green, "Bullish marker color", group = "Display")
+color  bearBreakoutColorInput     = input.color(color.orange, "Bearish marker color", group = "Display")
+
+// -----------------------------------------------------------------------------
+// Timeframe selection
+// The signal timeframe is the chart timeframe when UseChartTimeframe is true,
+// otherwise CustomTimeframe. A custom timeframe below the chart is rejected:
+// this script reads confirmed bars of the selected timeframe and does not
+// reconstruct a lower timeframe from a higher chart.
+// -----------------------------------------------------------------------------
+string signalTimeframe = useChartTimeframeInput ? timeframe.period : customTimeframeInput
+float  chartSeconds    = timeframe.in_seconds()
+float  signalSeconds   = timeframe.in_seconds(signalTimeframe)
+bool   signalOnChartTf = signalSeconds == chartSeconds
+
+if not useChartTimeframeInput and signalSeconds < chartSeconds
+    runtime.error("CustomTimeframe must be equal to or higher than the chart timeframe.")
+
+// -----------------------------------------------------------------------------
+// Range window (wick-to-wick, current bar excluded)
+//
+// On any bar of the signal timeframe, the range is built only from the prior
+// LookbackBars closed bars:
+//   RangeHigh = highest high of those bars
+//   RangeLow  = lowest low of those bars
+//   RangeSize = RangeHigh - RangeLow
+//
+// ta.highest(high, N) includes the current bar. Shifting that result by one bar
+// (`[1]`) drops the current bar and keeps bars 1..N, which are already closed
+// when the current bar is still forming. The same window is used for lows.
+// Because the window never reads the current bar's high, low, or close, the
+// levels stay fixed while that bar is open and cannot change after it closes.
+// -----------------------------------------------------------------------------
+rangeWindow() =>
+    float rangeHigh = ta.highest(high, lookbackBarsInput)[1]
+    float rangeLow  = ta.lowest(low, lookbackBarsInput)[1]
+    float rangeSize = rangeHigh - rangeLow
+    // Trigger math: the breakout must clear the range by RangeSize * multiplier.
+    // UpperTrigger = RangeHigh + BreakoutDistance
+    // LowerTrigger = RangeLow  - BreakoutDistance
+    float breakoutDistance = rangeSize * breakoutMultiplierInput
+    float upperTrigger = rangeHigh + breakoutDistance
+    float lowerTrigger = rangeLow - breakoutDistance
+    [rangeHigh, rangeLow, rangeSize, upperTrigger, lowerTrigger]
+
+// Values of the signal-timeframe bar that has just been evaluated, plus the
+// range that becomes active for the following bar once this bar is closed.
+// `offsetBars` is 0 or 1 and is applied only to finished series, never by
+// skipping ta.* calls, so the range history stays continuous.
+signalPack(int offsetBars) =>
+    [rangeHigh, rangeLow, rangeSize, upperTrigger, lowerTrigger] = rangeWindow()
+    // Range that will apply to the next bar: last N bars including this one,
+    // which is valid only after this bar has closed.
+    float nextRangeHigh = ta.highest(high, lookbackBarsInput)
+    float nextRangeLow  = ta.lowest(low, lookbackBarsInput)
+    float nextRangeSize = nextRangeHigh - nextRangeLow
+    float nextDistance  = nextRangeSize * breakoutMultiplierInput
+    float nextUpper     = nextRangeHigh + nextDistance
+    float nextLower     = nextRangeLow - nextDistance
+    [rangeHigh[offsetBars], rangeLow[offsetBars], rangeSize[offsetBars], upperTrigger[offsetBars], lowerTrigger[offsetBars], close[offsetBars], time[offsetBars], nextRangeHigh[offsetBars], nextRangeLow[offsetBars], nextUpper[offsetBars], nextLower[offsetBars]]
+
+// -----------------------------------------------------------------------------
+// Anti-repaint higher-timeframe read
+//
+// request.security() is called with lookahead = barmerge.lookahead_off, so a
+// historical chart bar never receives a higher-timeframe value before that
+// higher-timeframe bar has closed. That removes future leak.
+//
+// lookahead_off alone is not enough on realtime bars: the forming higher-
+// timeframe bar is visible immediately, and its close can still change. The
+// offsets below follow the reference pattern that returns a higher-timeframe
+// value only from a confirmed bar:
+//   realtime: request the previous higher-timeframe bar (offset 1). That bar
+//             is already closed, so the forming bar is never used.
+//   history:  lookahead_off already releases a higher-timeframe bar only on the
+//             chart bar where it closes. Shifting that result by one chart bar
+//             lines history up with realtime, where the close is known only
+//             after that chart bar has finished.
+//
+// Why this does not repaint:
+//   - The range on a confirmed signal bar uses only earlier closed bars.
+//   - A breakout is accepted only from a confirmed signal-timeframe close.
+//   - Historical markers therefore stay put when a new bar forms, and a live
+//     marker appears only after the signal bar is confirmed.
+// -----------------------------------------------------------------------------
+int htfExprOffset   = barstate.isrealtime ? 1 : 0
+int chartSeriesOffset = barstate.isrealtime ? 0 : 1
+
+[secRangeHigh, secRangeLow, secRangeSize, secUpper, secLower, secClose, secTime, secNextHigh, secNextLow, secNextUpper, secNextLower] = request.security(syminfo.tickerid, signalTimeframe, signalPack(htfExprOffset), lookahead = barmerge.lookahead_off)
+
+float htfRangeHigh  = secRangeHigh[chartSeriesOffset]
+float htfRangeLow   = secRangeLow[chartSeriesOffset]
+float htfRangeSize  = secRangeSize[chartSeriesOffset]
+float htfUpper      = secUpper[chartSeriesOffset]
+float htfLower      = secLower[chartSeriesOffset]
+float htfClose      = secClose[chartSeriesOffset]
+int   htfTime       = secTime[chartSeriesOffset]
+float htfNextHigh   = secNextHigh[chartSeriesOffset]
+float htfNextLow    = secNextLow[chartSeriesOffset]
+float htfNextUpper  = secNextUpper[chartSeriesOffset]
+float htfNextLower  = secNextLower[chartSeriesOffset]
+
+// Chart-timeframe path: compute on this chart, still excluding the current bar.
+[localRangeHigh, localRangeLow, localRangeSize, localUpper, localLower] = rangeWindow()
+
+// Displayed levels are the range the current (possibly still forming) signal
+// bar is being tested against. On the chart timeframe that is the local window.
+// On a higher timeframe it is the range locked in when the previous signal bar
+// closed, which does not include the still-forming higher-timeframe bar.
+float rangeHighPlot    = signalOnChartTf ? localRangeHigh : htfNextHigh
+float rangeLowPlot     = signalOnChartTf ? localRangeLow : htfNextLow
+float upperTriggerPlot = signalOnChartTf ? localUpper : htfNextUpper
+float lowerTriggerPlot = signalOnChartTf ? localLower : htfNextLower
+
+// -----------------------------------------------------------------------------
+// Confirmed-bar detection, close-only breakout, and filters
+//
+// Close-only rule: a wick beyond a trigger is ignored. Bullish requires
+// Close > UpperTrigger (strict). Bearish requires Close < LowerTrigger (strict).
+//
+// MinRange: when MinRange is greater than 0, RangeSize must be at least MinRange.
+// CooldownBars: after a valid breakout, the next CooldownBars bars of the signal
+// timeframe cannot produce another signal. The counter advances only when a
+// signal-timeframe bar is confirmed, not on every chart bar.
+//
+// Chart timeframe: barstate.isconfirmed is true on historical bars and on the
+// closing tick of the realtime bar. The live bar therefore cannot print a
+// marker that later disappears.
+//
+// Higher timeframe: a new confirmed signal bar is recognized when the confirmed
+// higher-timeframe open time changes. The breakout test uses that bar's close
+// and the range that excluded that bar.
+// -----------------------------------------------------------------------------
+bool htfBarConfirmed = not signalOnChartTf and not na(htfTime) and (na(htfTime[1]) or htfTime != htfTime[1])
+bool chartBarConfirmed = signalOnChartTf and barstate.isconfirmed
+bool signalBarConfirmed = chartBarConfirmed or htfBarConfirmed
+
+float evalClose     = signalOnChartTf ? close : htfClose
+float evalRangeSize = signalOnChartTf ? localRangeSize : htfRangeSize
+float evalUpper     = signalOnChartTf ? localUpper : htfUpper
+float evalLower     = signalOnChartTf ? localLower : htfLower
+
+bool rangeReady = not na(evalRangeSize) and not na(evalUpper) and not na(evalLower) and not na(evalClose)
+bool rangePassesMin = minRangeInput <= 0.0 or evalRangeSize >= minRangeInput
+
+// Strict close beyond the trigger. Equality and wick-only excursions do not count.
+bool rawBull = rangeReady and rangePassesMin and evalClose > evalUpper
+bool rawBear = rangeReady and rangePassesMin and evalClose < evalLower
+
+var int barsSinceSignal = na
+
+bool coolingDown = cooldownBarsInput > 0 and not na(barsSinceSignal) and barsSinceSignal < cooldownBarsInput
+bool bullBreakout = signalBarConfirmed and rawBull and not coolingDown
+bool bearBreakout = signalBarConfirmed and rawBear and not coolingDown
+
+if signalBarConfirmed
+    if bullBreakout or bearBreakout
+        barsSinceSignal := 0
+    else if not na(barsSinceSignal)
+        barsSinceSignal += 1
+
+// -----------------------------------------------------------------------------
+// Plots and alerts
+// -----------------------------------------------------------------------------
+plot(showRangeLinesInput ? rangeHighPlot : na, "RangeHigh", color = rangeHighColorInput, linewidth = 2)
+plot(showRangeLinesInput ? rangeLowPlot : na, "RangeLow", color = rangeLowColorInput, linewidth = 2)
+plot(showTriggerLinesInput ? upperTriggerPlot : na, "UpperTrigger", color = upperTriggerColorInput, linewidth = 1, style = plot.style_stepline)
+plot(showTriggerLinesInput ? lowerTriggerPlot : na, "LowerTrigger", color = lowerTriggerColorInput, linewidth = 1, style = plot.style_stepline)
+
+plotshape(showBreakoutMarkersInput and bullBreakout, title = "Bullish breakout", style = shape.triangleup, location = location.belowbar, color = bullBreakoutColorInput, size = size.small, text = "Bull")
+plotshape(showBreakoutMarkersInput and bearBreakout, title = "Bearish breakout", style = shape.triangledown, location = location.abovebar, color = bearBreakoutColorInput, size = size.small, text = "Bear")
+
+alertcondition(bullBreakout, "Bullish breakout", "Range Breakout: confirmed close strictly above UpperTrigger.")
+alertcondition(bearBreakout, "Bearish breakout", "Range Breakout: confirmed close strictly below LowerTrigger.")
