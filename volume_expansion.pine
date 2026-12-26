@@ -19,6 +19,14 @@ color bearColorInput        = input.color(color.red, "Bearish color", group = "V
 
 bool  showVwapInput  = input.bool(true, "Show VWAP", group = "VWAP")
 color vwapColorInput = input.color(color.blue, "VWAP color", group = "VWAP")
+// Distance is in price points. On NQ, 1 point is 4 ticks.
+// Bullish confirmation: close >= VWAP + VwapDistance.
+// Bearish confirmation: close <= VWAP - VwapDistance.
+// This mark is separate. It does not hide the volume signal.
+float vwapDistanceInput = input.float(2.0, "VwapDistance", minval = 0.0, step = 0.25, group = "VWAP", tooltip = "Confirmation distance in price points. A bullish volume signal is confirmed when its close is at least this many points above VWAP. A bearish volume signal is confirmed when its close is at least this many points below VWAP. Default 2 points.")
+bool  showConfirmInput = input.bool(true, "Show VWAP confirmation", group = "VWAP")
+color confirmBullColorInput = input.color(color.lime, "Confirmed bullish color", group = "VWAP")
+color confirmBearColorInput = input.color(color.orange, "Confirmed bearish color", group = "VWAP")
 
 // Call every average on each bar, then keep the one the user selected.
 float smaVolume = ta.sma(volume, lengthInput)
@@ -39,7 +47,14 @@ bool bearSignal = clearsMultiplier and close < open
 // Session VWAP is independent of the volume marks.
 float sessionVwap = ta.vwap(hlc3)
 
+// Confirmation uses the confirmed close and the selected point distance.
+// Volume marks still print when this confirmation fails.
+bool bullConfirm = bullSignal and not na(sessionVwap) and close >= sessionVwap + vwapDistanceInput
+bool bearConfirm = bearSignal and not na(sessionVwap) and close <= sessionVwap - vwapDistanceInput
+
 plotshape(showChartMarkersInput and bullSignal, title = "Bullish volume", style = shape.triangleup, location = location.belowbar, color = bullColorInput, size = size.small, display = showChartMarkersInput ? display.all : display.none)
 plotshape(showChartMarkersInput and bearSignal, title = "Bearish volume", style = shape.triangledown, location = location.abovebar, color = bearColorInput, size = size.small, display = showChartMarkersInput ? display.all : display.none)
 barcolor(colorCandlesInput and bullSignal ? bullColorInput : colorCandlesInput and bearSignal ? bearColorInput : na, title = "Volume candle color")
 plot(sessionVwap, "VWAP", color = vwapColorInput, linewidth = 2, display = showVwapInput ? display.all : display.none)
+plotshape(showConfirmInput and bullConfirm, title = "Bullish VWAP confirmation", style = shape.diamond, location = location.belowbar, color = confirmBullColorInput, size = size.tiny, display = showConfirmInput ? display.all : display.none)
+plotshape(showConfirmInput and bearConfirm, title = "Bearish VWAP confirmation", style = shape.diamond, location = location.abovebar, color = confirmBearColorInput, size = size.tiny, display = showConfirmInput ? display.all : display.none)
