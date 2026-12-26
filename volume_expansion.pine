@@ -1,7 +1,7 @@
 //@version=6
-// Volume Expansion — on-chart marks for confirmed high-volume bars.
-// The average uses only prior bars. A signal requires the whole candle to sit
-// beyond VWAP. Each qualifying expansion prints.
+// Volume Expansion and session VWAP are independent.
+// Volume marks use the prior volume average only. VWAP is calculated and drawn
+// on its own, and it does not decide whether a volume mark prints.
 indicator("Volume Expansion", overlay = true)
 
 string AVG_SMA = "SMA"
@@ -12,12 +12,13 @@ string averageTypeInput = input.string(AVG_SMA, "Average", options = [AVG_SMA, A
 int    lengthInput      = input.int(20, "Length", minval = 1, group = "Volume", tooltip = "Bars in the volume average.")
 float  multiplierInput  = input.float(1.5, "Multiplier", minval = 0.1, step = 0.1, group = "Volume", tooltip = "A bar clears when confirmed volume is greater than the prior average times this multiplier.")
 
-bool  showChartMarkersInput = input.bool(true, "Show chart markers", group = "Display")
-bool  colorCandlesInput     = input.bool(true, "Color candles", group = "Display")
-bool  showVwapInput         = input.bool(true, "Show VWAP", group = "Display")
-color bullColorInput        = input.color(color.green, "Bullish color", group = "Display")
-color bearColorInput        = input.color(color.red, "Bearish color", group = "Display")
-color vwapColorInput        = input.color(color.blue, "VWAP color", group = "Display")
+bool  showChartMarkersInput = input.bool(true, "Show volume markers", group = "Volume")
+bool  colorCandlesInput     = input.bool(true, "Color volume candles", group = "Volume")
+color bullColorInput        = input.color(color.green, "Bullish color", group = "Volume")
+color bearColorInput        = input.color(color.red, "Bearish color", group = "Volume")
+
+bool  showVwapInput  = input.bool(true, "Show VWAP", group = "VWAP")
+color vwapColorInput = input.color(color.blue, "VWAP color", group = "VWAP")
 
 // Call every average on each bar, then keep the one the user selected.
 float smaVolume = ta.sma(volume, lengthInput)
@@ -29,16 +30,16 @@ float selectedAverage = averageTypeInput == AVG_EMA ? emaVolume : averageTypeInp
 float priorAverage = selectedAverage[1]
 float threshold = priorAverage * multiplierInput
 
-// Session VWAP on the confirmed bar. A candle that touches or crosses VWAP
-// does not signal.
-float sessionVwap = ta.vwap(hlc3)
-
+// Volume signals use confirmed volume and candle direction only.
 // A close equal to the open is neither bullish nor bearish.
 bool clearsMultiplier = barstate.isconfirmed and not na(volume) and not na(priorAverage) and volume > threshold
-bool bullSignal = clearsMultiplier and close > open and not na(sessionVwap) and low > sessionVwap
-bool bearSignal = clearsMultiplier and close < open and not na(sessionVwap) and high < sessionVwap
+bool bullSignal = clearsMultiplier and close > open
+bool bearSignal = clearsMultiplier and close < open
 
-plot(sessionVwap, "VWAP", color = vwapColorInput, linewidth = 2, display = showVwapInput ? display.all : display.none)
+// Session VWAP is independent of the volume marks.
+float sessionVwap = ta.vwap(hlc3)
+
 plotshape(showChartMarkersInput and bullSignal, title = "Bullish volume", style = shape.triangleup, location = location.belowbar, color = bullColorInput, size = size.small, display = showChartMarkersInput ? display.all : display.none)
 plotshape(showChartMarkersInput and bearSignal, title = "Bearish volume", style = shape.triangledown, location = location.abovebar, color = bearColorInput, size = size.small, display = showChartMarkersInput ? display.all : display.none)
 barcolor(colorCandlesInput and bullSignal ? bullColorInput : colorCandlesInput and bearSignal ? bearColorInput : na, title = "Volume candle color")
+plot(sessionVwap, "VWAP", color = vwapColorInput, linewidth = 2, display = showVwapInput ? display.all : display.none)
