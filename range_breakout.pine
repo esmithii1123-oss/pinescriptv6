@@ -1,16 +1,13 @@
 //@version=6
-// Range Breakout — a chart-timeframe breakout from the prior N closed bars.
-// History and realtime use the same confirmed-bar rules, so a visual backtest
-// sees the box, triggers, and markers that were known after each bar closed.
+// Range Breakout — chart-timeframe breakout from the prior closed bars.
+// Each input feeds the range, the triggers, the signals, or what is drawn.
 indicator("Range Breakout", overlay = true, max_boxes_count = 500)
 
-// -----------------------------------------------------------------------------
-// Inputs
-// -----------------------------------------------------------------------------
-int   lookbackBarsInput        = input.int(20, "LookbackBars", minval = 1, tooltip = "Prior closed bars used for the wick-to-wick range. The current bar is never included.")
-float breakoutMultiplierInput  = input.float(0.5, "BreakoutMultiplier", minval = 0.0, step = 0.1, tooltip = "BreakoutDistance = RangeSize * BreakoutMultiplier. The close must finish strictly beyond the range by this distance.")
-float minRangeInput            = input.float(0.0, "MinRange", minval = 0.0, step = 0.1, tooltip = "Signals are allowed only when RangeSize >= MinRange. 0 disables this filter.")
-int   cooldownBarsInput        = input.int(5, "CooldownBars", minval = 0, tooltip = "After a valid breakout, suppress further signals for this many bars. 0 disables cooldown.")
+// Inputs. Lengths are passed straight into ta.highest() and ta.lowest().
+int   lookbackBarsInput        = input.int(20, "LookbackBars", minval = 1, tooltip = "Prior closed bars in the wick-to-wick range. The current bar is excluded.")
+float breakoutMultiplierInput  = input.float(0.5, "BreakoutMultiplier", minval = 0.0, step = 0.1, tooltip = "Trigger distance beyond the range, as a multiple of RangeSize.")
+float minRangeInput            = input.float(0.0, "MinRange", minval = 0.0, step = 0.1, tooltip = "Hide signals and mute the box when RangeSize is below this value. 0 disables the filter.")
+int   cooldownBarsInput        = input.int(5, "CooldownBars", minval = 0, tooltip = "Bars to suppress new signals after a breakout. 0 disables cooldown.")
 
 bool  showRangeBoxInput        = input.bool(true, "Show range box", group = "Display")
 bool  showTriggerLinesInput    = input.bool(true, "Show trigger lines", group = "Display")
@@ -21,86 +18,63 @@ color lowerTriggerColorInput   = input.color(color.red, "Lower trigger color", g
 color bullBreakoutColorInput   = input.color(color.green, "Bullish marker color", group = "Display")
 color bearBreakoutColorInput   = input.color(color.orange, "Bearish marker color", group = "Display")
 
-// -----------------------------------------------------------------------------
-// Range window
-// The range on this bar uses only the prior LookbackBars closed bars:
-//   RangeHigh = highest high of those bars
-//   RangeLow  = lowest low of those bars
-//   RangeSize = RangeHigh - RangeLow
-// ta.highest(high, N)[1] excludes the current bar, so a wick on the live bar
-// cannot change the range. After that bar closes, its wick is part of the next
-// bar's range. A failed wick therefore updates the range only after the close.
-//
-// Trigger math:
-//   UpperTrigger = RangeHigh + RangeSize * BreakoutMultiplier
-//   LowerTrigger = RangeLow  - RangeSize * BreakoutMultiplier
-// -----------------------------------------------------------------------------
+// Range on this bar: highest high and lowest low of the prior LookbackBars
+// closed bars. The [1] shift drops the current bar, so a live wick cannot
+// change the range. After the bar closes, that wick is included in the next
+// bar's range.
 float rangeHigh = ta.highest(high, lookbackBarsInput)[1]
 float rangeLow  = ta.lowest(low, lookbackBarsInput)[1]
 float rangeSize = rangeHigh - rangeLow
-float breakoutDistance = rangeSize * breakoutMultiplierInput
-float upperTrigger = rangeHigh + breakoutDistance
-float lowerTrigger = rangeLow - breakoutDistance
+float upperTrigger = rangeHigh + rangeSize * breakoutMultiplierInput
+float lowerTrigger = rangeLow - rangeSize * breakoutMultiplierInput
 
-// -----------------------------------------------------------------------------
-// Confirmed close-only breakout
-// A wick beyond a trigger does not count. Bullish requires Close > UpperTrigger.
-// Bearish requires Close < LowerTrigger. The test runs only on a confirmed bar,
-// which is every historical bar and the closing tick of the realtime bar.
-// History and realtime therefore agree, and a live marker cannot appear and
-// then vanish.
-// -----------------------------------------------------------------------------
-bool rangeReady = not na(rangeHigh) and not na(rangeLow) and not na(upperTrigger) and not na(lowerTrigger)
+bool rangeReady = not na(rangeHigh) and not na(rangeLow)
 bool rangePassesMin = minRangeInput <= 0.0 or rangeSize >= minRangeInput
+
+// Breakout only on a confirmed close strictly beyond the trigger.
+// A wick through the trigger does not signal.
 bool rawBull = rangeReady and rangePassesMin and close > upperTrigger
 bool rawBear = rangeReady and rangePassesMin and close < lowerTrigger
 
-var int barsSinceSignal = na
-bool coolingDown = cooldownBarsInput > 0 and not na(barsSinceSignal) and barsSinceSignal < cooldownBarsInput
+// -1 means no breakout has occurred yet, so cooldown is inactive.
+var int barsSinceSignal = -1
+bool coolingDown = cooldownBarsInput > 0 and barsSinceSignal >= 0 and barsSinceSignal < cooldownBarsInput
 bool bullBreakout = barstate.isconfirmed and rawBull and not coolingDown
 bool bearBreakout = barstate.isconfirmed and rawBear and not coolingDown
 
 if barstate.isconfirmed
     if bullBreakout or bearBreakout
         barsSinceSignal := 0
-    else if not na(barsSinceSignal)
+    else if barsSinceSignal >= 0
         barsSinceSignal += 1
 
-// -----------------------------------------------------------------------------
-// Range box
-// After a bar closes, the range for the next bar is the last N closed bars,
-// including the bar that just closed. A box is drawn only when that confirmed
-// RangeHigh or RangeLow differs from the box already on the chart. The box
-// covers those N bars and is never moved or deleted, so earlier bars keep the
-// box that was drawn after they closed. An unchanged range does not add
-// another box.
-// -----------------------------------------------------------------------------
-float confirmedHigh = ta.highest(high, lookbackBarsInput)
-float confirmedLow  = ta.lowest(low, lookbackBarsInput)
+// One active box for the range that applies after this bar closes: the last
+// LookbackBars closed bars, including the bar that just closed. A failed wick
+// therefore changes the box only after the close. The box is deleted and
+// redrawn on that close so a LookbackBars or MinRange change cannot leave the
+// previous box on the chart. The live bar does not move it.
+float closedRangeHigh = ta.highest(high, lookbackBarsInput)
+float closedRangeLow  = ta.lowest(low, lookbackBarsInput)
+float closedRangeSize = closedRangeHigh - closedRangeLow
+bool  closedRangePassesMin = minRangeInput <= 0.0 or closedRangeSize >= minRangeInput
 int   boxLeft = time[lookbackBarsInput - 1]
-int   boxRight = time_close
 
-var float drawnHigh = na
-var float drawnLow = na
-bool rangeChanged = na(drawnHigh) or confirmedHigh != drawnHigh or confirmedLow != drawnLow
-bool boxReady = barstate.isconfirmed and not na(confirmedHigh) and not na(confirmedLow) and not na(boxLeft)
+var box activeRangeBox = na
 
-if showRangeBoxInput and boxReady and rangeChanged
-    box.new(boxLeft, confirmedHigh, boxRight, confirmedLow, border_color = rangeBoxColorInput, border_width = 1, bgcolor = color.new(rangeBoxColorInput, 85), xloc = xloc.bar_time)
-    drawnHigh := confirmedHigh
-    drawnLow := confirmedLow
+if barstate.isconfirmed and not na(closedRangeHigh) and not na(closedRangeLow) and not na(boxLeft)
+    if not na(activeRangeBox)
+        box.delete(activeRangeBox)
+        activeRangeBox := na
+    if showRangeBoxInput
+        color boxColor = closedRangePassesMin ? rangeBoxColorInput : color.new(color.gray, 40)
+        activeRangeBox := box.new(boxLeft, closedRangeHigh, time_close, closedRangeLow, border_color = boxColor, border_width = 2, bgcolor = color.new(boxColor, 85), xloc = xloc.bar_time)
 
-// -----------------------------------------------------------------------------
-// Plots and alerts
-// Trigger lines use the range already fixed by prior closed bars, including on
-// the live bar, so the line drawn during the bar is the line that remains after
-// the close.
-// -----------------------------------------------------------------------------
-plot(showTriggerLinesInput ? upperTrigger : na, "UpperTrigger", color = upperTriggerColorInput, linewidth = 1, style = plot.style_stepline)
-plot(showTriggerLinesInput ? lowerTrigger : na, "LowerTrigger", color = lowerTriggerColorInput, linewidth = 1, style = plot.style_stepline)
+// Trigger lines use the same range and multiplier as the breakout test.
+plot(upperTrigger, "UpperTrigger", color = upperTriggerColorInput, linewidth = 2, style = plot.style_stepline, display = showTriggerLinesInput ? display.all : display.none)
+plot(lowerTrigger, "LowerTrigger", color = lowerTriggerColorInput, linewidth = 2, style = plot.style_stepline, display = showTriggerLinesInput ? display.all : display.none)
 
-plotshape(showBreakoutMarkersInput and bullBreakout, title = "Bullish breakout", style = shape.triangleup, location = location.belowbar, color = bullBreakoutColorInput, size = size.small, text = "Bull")
-plotshape(showBreakoutMarkersInput and bearBreakout, title = "Bearish breakout", style = shape.triangledown, location = location.abovebar, color = bearBreakoutColorInput, size = size.small, text = "Bear")
+plotshape(showBreakoutMarkersInput and bullBreakout, title = "Bullish breakout", style = shape.triangleup, location = location.belowbar, color = bullBreakoutColorInput, size = size.small, text = "Bull", display = showBreakoutMarkersInput ? display.all : display.none)
+plotshape(showBreakoutMarkersInput and bearBreakout, title = "Bearish breakout", style = shape.triangledown, location = location.abovebar, color = bearBreakoutColorInput, size = size.small, text = "Bear", display = showBreakoutMarkersInput ? display.all : display.none)
 
 alertcondition(bullBreakout, "Bullish breakout", "Range Breakout: confirmed close strictly above UpperTrigger.")
 alertcondition(bearBreakout, "Bearish breakout", "Range Breakout: confirmed close strictly below LowerTrigger.")
