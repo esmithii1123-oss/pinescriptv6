@@ -1,8 +1,8 @@
 //@version=6
-// Volume Expansion — marks a confirmed bar when volume clears a multiple of the
-// prior average. The current bar is excluded from that average, so it cannot
-// raise its own baseline. Nothing here repaints after the bar closes.
-indicator("Volume Expansion", overlay = false)
+// Volume Expansion — on-chart marks for confirmed high-volume bars.
+// The average uses only prior bars. After a signal, the same direction cannot
+// print again until the opposite direction has printed.
+indicator("Volume Expansion", overlay = true)
 
 string AVG_SMA = "SMA"
 string AVG_EMA = "EMA"
@@ -12,16 +12,10 @@ string averageTypeInput = input.string(AVG_SMA, "Average", options = [AVG_SMA, A
 int    lengthInput      = input.int(20, "Length", minval = 1, group = "Volume", tooltip = "Bars in the volume average.")
 float  multiplierInput  = input.float(1.5, "Multiplier", minval = 0.1, step = 0.1, group = "Volume", tooltip = "A bar clears when confirmed volume is greater than the prior average times this multiplier.")
 
-bool showAverageInput   = input.bool(true, "Show average", group = "Display")
-bool showThresholdInput = input.bool(true, "Show threshold", group = "Display")
-bool showPaneMarkersInput = input.bool(true, "Show pane markers", group = "Display")
-bool showChartMarkersInput = input.bool(true, "Show chart markers", group = "Display")
-bool colorCandlesInput  = input.bool(true, "Color candles", group = "Display")
-color averageColorInput = input.color(color.orange, "Average color", group = "Display")
-color thresholdColorInput = input.color(color.red, "Threshold color", group = "Display")
-color paneMarkerColorInput = input.color(color.teal, "Pane marker color", group = "Display")
-color bullColorInput    = input.color(color.green, "Bullish color", group = "Display")
-color bearColorInput    = input.color(color.red, "Bearish color", group = "Display")
+bool  showChartMarkersInput = input.bool(true, "Show chart markers", group = "Display")
+bool  colorCandlesInput     = input.bool(true, "Color candles", group = "Display")
+color bullColorInput        = input.color(color.green, "Bullish color", group = "Display")
+color bearColorInput        = input.color(color.red, "Bearish color", group = "Display")
 
 // Call every average on each bar, then keep the one the user selected.
 float smaVolume = ta.sma(volume, lengthInput)
@@ -33,19 +27,22 @@ float selectedAverage = averageTypeInput == AVG_EMA ? emaVolume : averageTypeInp
 float priorAverage = selectedAverage[1]
 float threshold = priorAverage * multiplierInput
 
-// Mark only after the bar closes. Historical bars are already confirmed, so the
-// mark that appears after the close is the mark that stays on the chart.
+// A close equal to the open is neither bullish nor bearish.
 bool clearsMultiplier = barstate.isconfirmed and not na(volume) and not na(priorAverage) and volume > threshold
 bool bullishVolume = clearsMultiplier and close > open
 bool bearishVolume = clearsMultiplier and close < open
 
-plot(volume, "Volume", color = color.new(color.gray, 40), style = plot.style_columns)
-plot(priorAverage, "Volume average", color = averageColorInput, linewidth = 2, display = showAverageInput ? display.all : display.none)
-plot(threshold, "Threshold", color = thresholdColorInput, linewidth = 2, display = showThresholdInput ? display.all : display.none)
-plotshape(showPaneMarkersInput and clearsMultiplier, title = "Volume expansion", style = shape.triangleup, location = location.bottom, color = paneMarkerColorInput, size = size.tiny, display = showPaneMarkersInput ? display.all : display.none)
+// 1 = last signal was bullish, -1 = last signal was bearish, 0 = no signal yet.
+var int lastDirection = 0
+bool bullSignal = bullishVolume and lastDirection != 1
+bool bearSignal = bearishVolume and lastDirection != -1
 
-// Chart markers and candle colors use the same confirmed volume test.
-// A close equal to the open is neither bullish nor bearish.
-plotshape(showChartMarkersInput and bullishVolume, title = "Bullish volume", style = shape.triangleup, location = location.belowbar, color = bullColorInput, size = size.small, force_overlay = true, display = showChartMarkersInput ? display.all : display.none)
-plotshape(showChartMarkersInput and bearishVolume, title = "Bearish volume", style = shape.triangledown, location = location.abovebar, color = bearColorInput, size = size.small, force_overlay = true, display = showChartMarkersInput ? display.all : display.none)
-barcolor(colorCandlesInput and bullishVolume ? bullColorInput : colorCandlesInput and bearishVolume ? bearColorInput : na, title = "Volume candle color")
+if barstate.isconfirmed
+    if bullSignal
+        lastDirection := 1
+    else if bearSignal
+        lastDirection := -1
+
+plotshape(showChartMarkersInput and bullSignal, title = "Bullish volume", style = shape.triangleup, location = location.belowbar, color = bullColorInput, size = size.small, display = showChartMarkersInput ? display.all : display.none)
+plotshape(showChartMarkersInput and bearSignal, title = "Bearish volume", style = shape.triangledown, location = location.abovebar, color = bearColorInput, size = size.small, display = showChartMarkersInput ? display.all : display.none)
+barcolor(colorCandlesInput and bullSignal ? bullColorInput : colorCandlesInput and bearSignal ? bearColorInput : na, title = "Volume candle color")
