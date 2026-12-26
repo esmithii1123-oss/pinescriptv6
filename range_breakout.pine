@@ -187,16 +187,15 @@ if signalBarConfirmed
 // -----------------------------------------------------------------------------
 // Range boxes
 //
-// Each box covers the N confirmed closed bars that define one range, from
-// RangeLow to RangeHigh. The box is created only after those bars have closed,
-// and its coordinates are never moved afterward. When the next signal bar
-// confirms, the window has rolled forward, so the script starts a new box
-// instead of stretching the previous one across the new high and low.
+// One active box shows the current confirmed range. Its top and bottom are
+// RangeHigh and RangeLow, and its width covers the N closed bars that define
+// that range. The forming bar is never included.
 //
-// Chart timeframe: the box is drawn on the closing tick of the bar that
-// completes the window. Higher timeframe: the box is drawn once, when the
-// confirmed higher-timeframe bar that completes the window first becomes
-// available. The forming bar is not part of either box.
+// When the window rolls and RangeHigh or RangeLow is unchanged, the active box
+// is replaced so it covers the new N-bar window. A second box is not added.
+// When the high or the low changes, that range has finished: the old box stays
+// as history and a new active box starts. Historical boxes therefore appear
+// only at finished ranges, not on every confirmed bar.
 // -----------------------------------------------------------------------------
 float boxHigh = signalOnChartTf ? ta.highest(high, lookbackBarsInput) : htfNextHigh
 float boxLow  = signalOnChartTf ? ta.lowest(low, lookbackBarsInput) : htfNextLow
@@ -204,12 +203,27 @@ int   boxLeft = signalOnChartTf ? time[lookbackBarsInput - 1] : htfWindowStart
 int   boxRight = signalOnChartTf ? time_close : htfWindowEnd
 int   boxKey = signalOnChartTf ? time : htfTime
 
+var box activeRangeBox = na
+var float activeBoxHigh = na
+var float activeBoxLow = na
 var int lastBoxedKey = na
-bool boxReady = signalBarConfirmed and not na(boxHigh) and not na(boxLow) and not na(boxLeft) and not na(boxRight) and not na(boxKey)
-bool newConfirmedRange = boxReady and (na(lastBoxedKey) or boxKey != lastBoxedKey)
 
-if showRangeBoxInput and newConfirmedRange
-    box.new(boxLeft, boxHigh, boxRight, boxLow, border_color = rangeBoxColorInput, border_width = 1, bgcolor = color.new(rangeBoxColorInput, 85), xloc = xloc.bar_time)
+bool boxReady = signalBarConfirmed and not na(boxHigh) and not na(boxLow) and not na(boxLeft) and not na(boxRight) and not na(boxKey)
+bool newConfirmedWindow = boxReady and (na(lastBoxedKey) or boxKey != lastBoxedKey)
+bool rangeLevelsChanged = na(activeBoxHigh) or boxHigh != activeBoxHigh or boxLow != activeBoxLow
+
+if showRangeBoxInput and newConfirmedWindow
+    if rangeLevelsChanged
+        activeRangeBox := box.new(boxLeft, boxHigh, boxRight, boxLow, border_color = rangeBoxColorInput, border_width = 1, bgcolor = color.new(rangeBoxColorInput, 85), xloc = xloc.bar_time)
+    else if na(activeRangeBox)
+        activeRangeBox := box.new(boxLeft, boxHigh, boxRight, boxLow, border_color = rangeBoxColorInput, border_width = 1, bgcolor = color.new(rangeBoxColorInput, 85), xloc = xloc.bar_time)
+    else
+        box.set_left(activeRangeBox, boxLeft)
+        box.set_right(activeRangeBox, boxRight)
+        box.set_top(activeRangeBox, boxHigh)
+        box.set_bottom(activeRangeBox, boxLow)
+    activeBoxHigh := boxHigh
+    activeBoxLow := boxLow
     lastBoxedKey := boxKey
 
 // -----------------------------------------------------------------------------
