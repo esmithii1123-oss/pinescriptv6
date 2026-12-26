@@ -14,8 +14,10 @@ float  multiplierInput  = input.float(1.5, "Multiplier", minval = 0.1, step = 0.
 
 bool  showChartMarkersInput = input.bool(true, "Show chart markers", group = "Display")
 bool  colorCandlesInput     = input.bool(true, "Color candles", group = "Display")
+bool  showVwapInput         = input.bool(true, "Show VWAP", group = "Display")
 color bullColorInput        = input.color(color.green, "Bullish color", group = "Display")
 color bearColorInput        = input.color(color.red, "Bearish color", group = "Display")
+color vwapColorInput        = input.color(color.blue, "VWAP color", group = "Display")
 
 // Call every average on each bar, then keep the one the user selected.
 float smaVolume = ta.sma(volume, lengthInput)
@@ -27,10 +29,15 @@ float selectedAverage = averageTypeInput == AVG_EMA ? emaVolume : averageTypeInp
 float priorAverage = selectedAverage[1]
 float threshold = priorAverage * multiplierInput
 
+// Session VWAP. Signals use the confirmed close against this value.
+float sessionVwap = ta.vwap(hlc3)
+
 // A close equal to the open is neither bullish nor bearish.
+// Bullish also requires the confirmed close above VWAP.
+// Bearish also requires the confirmed close below VWAP.
 bool clearsMultiplier = barstate.isconfirmed and not na(volume) and not na(priorAverage) and volume > threshold
-bool bullishVolume = clearsMultiplier and close > open
-bool bearishVolume = clearsMultiplier and close < open
+bool bullishVolume = clearsMultiplier and close > open and not na(sessionVwap) and close > sessionVwap
+bool bearishVolume = clearsMultiplier and close < open and not na(sessionVwap) and close < sessionVwap
 
 // 1 = last signal was bullish, -1 = last signal was bearish, 0 = no signal yet.
 var int lastDirection = 0
@@ -43,6 +50,7 @@ if barstate.isconfirmed
     else if bearSignal
         lastDirection := -1
 
+plot(sessionVwap, "VWAP", color = vwapColorInput, linewidth = 2, display = showVwapInput ? display.all : display.none)
 plotshape(showChartMarkersInput and bullSignal, title = "Bullish volume", style = shape.triangleup, location = location.belowbar, color = bullColorInput, size = size.small, display = showChartMarkersInput ? display.all : display.none)
 plotshape(showChartMarkersInput and bearSignal, title = "Bearish volume", style = shape.triangledown, location = location.abovebar, color = bearColorInput, size = size.small, display = showChartMarkersInput ? display.all : display.none)
 barcolor(colorCandlesInput and bullSignal ? bullColorInput : colorCandlesInput and bearSignal ? bearColorInput : na, title = "Volume candle color")
