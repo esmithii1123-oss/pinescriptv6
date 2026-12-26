@@ -1,7 +1,7 @@
 //@version=6
 // Volume Expansion — on-chart marks for confirmed high-volume bars.
-// The average uses only prior bars. After a signal, the same direction cannot
-// print again until the opposite direction has printed.
+// The average uses only prior bars. A signal requires the whole candle to sit
+// beyond VWAP. Each qualifying expansion prints.
 indicator("Volume Expansion", overlay = true)
 
 string AVG_SMA = "SMA"
@@ -29,26 +29,14 @@ float selectedAverage = averageTypeInput == AVG_EMA ? emaVolume : averageTypeInp
 float priorAverage = selectedAverage[1]
 float threshold = priorAverage * multiplierInput
 
-// Session VWAP. Signals use the confirmed close against this value.
+// Session VWAP on the confirmed bar. A candle that touches or crosses VWAP
+// does not signal.
 float sessionVwap = ta.vwap(hlc3)
 
 // A close equal to the open is neither bullish nor bearish.
-// Bullish also requires the confirmed close above VWAP.
-// Bearish also requires the confirmed close below VWAP.
 bool clearsMultiplier = barstate.isconfirmed and not na(volume) and not na(priorAverage) and volume > threshold
-bool bullishVolume = clearsMultiplier and close > open and not na(sessionVwap) and close > sessionVwap
-bool bearishVolume = clearsMultiplier and close < open and not na(sessionVwap) and close < sessionVwap
-
-// 1 = last signal was bullish, -1 = last signal was bearish, 0 = no signal yet.
-var int lastDirection = 0
-bool bullSignal = bullishVolume and lastDirection != 1
-bool bearSignal = bearishVolume and lastDirection != -1
-
-if barstate.isconfirmed
-    if bullSignal
-        lastDirection := 1
-    else if bearSignal
-        lastDirection := -1
+bool bullSignal = clearsMultiplier and close > open and not na(sessionVwap) and low > sessionVwap
+bool bearSignal = clearsMultiplier and close < open and not na(sessionVwap) and high < sessionVwap
 
 plot(sessionVwap, "VWAP", color = vwapColorInput, linewidth = 2, display = showVwapInput ? display.all : display.none)
 plotshape(showChartMarkersInput and bullSignal, title = "Bullish volume", style = shape.triangleup, location = location.belowbar, color = bullColorInput, size = size.small, display = showChartMarkersInput ? display.all : display.none)
