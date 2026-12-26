@@ -1,7 +1,7 @@
 //@version=6
 // Range Breakout — wick-to-wick range from prior closed bars, close-only breakouts,
 // optional higher-timeframe calculation, and confirmed-bar signals that do not repaint.
-indicator("Range Breakout", overlay = true)
+indicator("Range Breakout", overlay = true, max_boxes_count = 500)
 
 // -----------------------------------------------------------------------------
 // Inputs
@@ -13,11 +13,10 @@ float  breakoutMultiplierInput    = input.float(0.5, "BreakoutMultiplier", minva
 float  minRangeInput              = input.float(0.0, "MinRange", minval = 0.0, step = 0.1, tooltip = "Signals are allowed only when RangeSize >= MinRange. 0 disables this filter.")
 int    cooldownBarsInput          = input.int(5, "CooldownBars", minval = 0, tooltip = "After a valid breakout, suppress further signals for this many bars of the signal timeframe. 0 disables cooldown.")
 
-bool   showRangeLinesInput        = input.bool(true, "Show range lines", group = "Display")
+bool   showRangeBoxInput          = input.bool(true, "Show range box", group = "Display")
 bool   showTriggerLinesInput      = input.bool(true, "Show trigger lines", group = "Display")
 bool   showBreakoutMarkersInput   = input.bool(true, "Show breakout markers", group = "Display")
-color  rangeHighColorInput        = input.color(color.teal, "Range high color", group = "Display")
-color  rangeLowColorInput         = input.color(color.maroon, "Range low color", group = "Display")
+color  rangeBoxColorInput         = input.color(color.teal, "Range box color", group = "Display")
 color  upperTriggerColorInput     = input.color(color.lime, "Upper trigger color", group = "Display")
 color  lowerTriggerColorInput     = input.color(color.red, "Lower trigger color", group = "Display")
 color  bullBreakoutColorInput     = input.color(color.green, "Bullish marker color", group = "Display")
@@ -79,7 +78,11 @@ signalPack(int offsetBars) =>
     float nextDistance  = nextRangeSize * breakoutMultiplierInput
     float nextUpper     = nextRangeHigh + nextDistance
     float nextLower     = nextRangeLow - nextDistance
-    [rangeHigh[offsetBars], rangeLow[offsetBars], rangeSize[offsetBars], upperTrigger[offsetBars], lowerTrigger[offsetBars], close[offsetBars], time[offsetBars], nextRangeHigh[offsetBars], nextRangeLow[offsetBars], nextUpper[offsetBars], nextLower[offsetBars]]
+    // Open time of the oldest bar in the N-bar window that ends on this bar,
+    // and this bar's close time. Used only after the bar is confirmed.
+    int windowStartTime = time[lookbackBarsInput - 1]
+    int windowEndTime = time_close
+    [rangeHigh[offsetBars], rangeLow[offsetBars], rangeSize[offsetBars], upperTrigger[offsetBars], lowerTrigger[offsetBars], close[offsetBars], time[offsetBars], nextRangeHigh[offsetBars], nextRangeLow[offsetBars], nextUpper[offsetBars], nextLower[offsetBars], windowStartTime[offsetBars], windowEndTime[offsetBars]]
 
 // -----------------------------------------------------------------------------
 // Anti-repaint higher-timeframe read
@@ -108,7 +111,7 @@ signalPack(int offsetBars) =>
 int htfExprOffset   = barstate.isrealtime ? 1 : 0
 int chartSeriesOffset = barstate.isrealtime ? 0 : 1
 
-[secRangeHigh, secRangeLow, secRangeSize, secUpper, secLower, secClose, secTime, secNextHigh, secNextLow, secNextUpper, secNextLower] = request.security(syminfo.tickerid, signalTimeframe, signalPack(htfExprOffset), lookahead = barmerge.lookahead_off)
+[secRangeHigh, secRangeLow, secRangeSize, secUpper, secLower, secClose, secTime, secNextHigh, secNextLow, secNextUpper, secNextLower, secWindowStart, secWindowEnd] = request.security(syminfo.tickerid, signalTimeframe, signalPack(htfExprOffset), lookahead = barmerge.lookahead_off)
 
 float htfRangeHigh  = secRangeHigh[chartSeriesOffset]
 float htfRangeLow   = secRangeLow[chartSeriesOffset]
@@ -121,16 +124,16 @@ float htfNextHigh   = secNextHigh[chartSeriesOffset]
 float htfNextLow    = secNextLow[chartSeriesOffset]
 float htfNextUpper  = secNextUpper[chartSeriesOffset]
 float htfNextLower  = secNextLower[chartSeriesOffset]
+int   htfWindowStart = secWindowStart[chartSeriesOffset]
+int   htfWindowEnd   = secWindowEnd[chartSeriesOffset]
 
 // Chart-timeframe path: compute on this chart, still excluding the current bar.
 [localRangeHigh, localRangeLow, localRangeSize, localUpper, localLower] = rangeWindow()
 
-// Displayed levels are the range the current (possibly still forming) signal
+// Trigger plots follow the range the current (possibly still forming) signal
 // bar is being tested against. On the chart timeframe that is the local window.
 // On a higher timeframe it is the range locked in when the previous signal bar
 // closed, which does not include the still-forming higher-timeframe bar.
-float rangeHighPlot    = signalOnChartTf ? localRangeHigh : htfNextHigh
-float rangeLowPlot     = signalOnChartTf ? localRangeLow : htfNextLow
 float upperTriggerPlot = signalOnChartTf ? localUpper : htfNextUpper
 float lowerTriggerPlot = signalOnChartTf ? localLower : htfNextLower
 
@@ -182,10 +185,36 @@ if signalBarConfirmed
         barsSinceSignal += 1
 
 // -----------------------------------------------------------------------------
+// Range boxes
+//
+// Each box covers the N confirmed closed bars that define one range, from
+// RangeLow to RangeHigh. The box is created only after those bars have closed,
+// and its coordinates are never moved afterward. When the next signal bar
+// confirms, the window has rolled forward, so the script starts a new box
+// instead of stretching the previous one across the new high and low.
+//
+// Chart timeframe: the box is drawn on the closing tick of the bar that
+// completes the window. Higher timeframe: the box is drawn once, when the
+// confirmed higher-timeframe bar that completes the window first becomes
+// available. The forming bar is not part of either box.
+// -----------------------------------------------------------------------------
+float boxHigh = signalOnChartTf ? ta.highest(high, lookbackBarsInput) : htfNextHigh
+float boxLow  = signalOnChartTf ? ta.lowest(low, lookbackBarsInput) : htfNextLow
+int   boxLeft = signalOnChartTf ? time[lookbackBarsInput - 1] : htfWindowStart
+int   boxRight = signalOnChartTf ? time_close : htfWindowEnd
+int   boxKey = signalOnChartTf ? time : htfTime
+
+var int lastBoxedKey = na
+bool boxReady = signalBarConfirmed and not na(boxHigh) and not na(boxLow) and not na(boxLeft) and not na(boxRight) and not na(boxKey)
+bool newConfirmedRange = boxReady and (na(lastBoxedKey) or boxKey != lastBoxedKey)
+
+if showRangeBoxInput and newConfirmedRange
+    box.new(boxLeft, boxHigh, boxRight, boxLow, border_color = rangeBoxColorInput, border_width = 1, bgcolor = color.new(rangeBoxColorInput, 85), xloc = xloc.bar_time)
+    lastBoxedKey := boxKey
+
+// -----------------------------------------------------------------------------
 // Plots and alerts
 // -----------------------------------------------------------------------------
-plot(showRangeLinesInput ? rangeHighPlot : na, "RangeHigh", color = rangeHighColorInput, linewidth = 2)
-plot(showRangeLinesInput ? rangeLowPlot : na, "RangeLow", color = rangeLowColorInput, linewidth = 2)
 plot(showTriggerLinesInput ? upperTriggerPlot : na, "UpperTrigger", color = upperTriggerColorInput, linewidth = 1, style = plot.style_stepline)
 plot(showTriggerLinesInput ? lowerTriggerPlot : na, "LowerTrigger", color = lowerTriggerColorInput, linewidth = 1, style = plot.style_stepline)
 
